@@ -19,6 +19,8 @@ let loaded = false
 let monitoring = false
 let starting = false
 let manualRunning = false
+const MIN_JPY_SUPER_CHAT_AMOUNT = 100
+const MAX_JPY_SUPER_CHAT_AMOUNT = 50000
 
 const byId = id => document.getElementById(id)
 const field = (groupElement, name) => groupElement.querySelector(`[data-field="${name}"]`)
@@ -96,6 +98,10 @@ function groupMarkup(index) {
           <label>びりびり対象金額（円）
             ${inputMarkup('targetAmount', 'number', 'min="1" step="1"')}
           </label>
+          <label class="check wide ten-draw-control">
+            ${inputMarkup('tenDrawEnabled', 'checkbox')} 対象金額の10倍で10連を使用（通常金額の1連も継続）
+            <span class="ten-draw-amount hint"></span>
+          </label>
           <label>検出後の待機秒数
             ${inputMarkup('delaySeconds', 'number', 'min="0" max="86400" step="0.1"')}
           </label>
@@ -116,6 +122,10 @@ function groupMarkup(index) {
           </label>
         </div>
         <p class="lottery-summary hint"></p>
+        <div class="multi-manual-row">
+          <button class="multi-manual-button" type="button">10連手動実行</button>
+          <span class="warning">確変は最大4回、電撃は最大14回です。</span>
+        </div>
         <div class="slot-cards" aria-label="金額枠${index + 1}の抽選枠設定">
           ${SLOT_DEFINITIONS.map(slotMarkup).join('')}
         </div>
@@ -137,8 +147,20 @@ function updateGroupDisplay(groupElement) {
   const enabled = groupEnabled(groupElement)
   const name = field(groupElement, 'groupName').value.trim() || `金額枠${index + 1}`
   const amount = field(groupElement, 'targetAmount').value || '未設定'
+  const numericAmount = Number(amount)
+  const tenDrawAmount = Number.isSafeInteger(numericAmount) && numericAmount <= Math.floor(Number.MAX_SAFE_INTEGER / 10)
+    ? numericAmount * 10
+    : null
+  const tenDrawAvailable = tenDrawAmount != null && tenDrawAmount >= MIN_JPY_SUPER_CHAT_AMOUNT && tenDrawAmount <= MAX_JPY_SUPER_CHAT_AMOUNT
+  const tenDrawCheckbox = field(groupElement, 'tenDrawEnabled')
+  tenDrawCheckbox.disabled = monitoring || starting || !tenDrawAvailable
+  if (!tenDrawAvailable) tenDrawCheckbox.checked = false
+  groupElement.querySelector('.ten-draw-amount').textContent = tenDrawAvailable
+    ? `10連対象: ${tenDrawAmount}円`
+    : '10倍額がJPY Super Chatの範囲外（100～50,000円）のため使用できません。'
   groupElement.querySelector('.amount-group-name').textContent = name
-  groupElement.querySelector('.amount-group-meta').textContent = enabled ? `${amount}円・使用中` : `${amount}円・未使用`
+  const drawLabel = tenDrawCheckbox.checked ? `1連 ${amount}円 / 10連 ${tenDrawAmount}円` : `1連 ${amount}円`
+  groupElement.querySelector('.amount-group-meta').textContent = enabled ? `${drawLabel}・使用中` : `${drawLabel}・未使用`
   groupElement.querySelector('.amount-group-body').hidden = !enabled
   groupElement.classList.toggle('inactive', !enabled)
 
@@ -168,6 +190,7 @@ function renderSettings(state) {
   settings.amountGroups.forEach((group, index) => {
     const groupElement = document.querySelector(`[data-group-index="${index}"]`)
     if (index > 0) field(groupElement, 'enabled').checked = group.enabled
+    field(groupElement, 'tenDrawEnabled').checked = group.tenDrawEnabled === true
     for (const name of ['groupName', 'targetAmount', 'delaySeconds', 'outputMode', 'fixedOutput', 'randomMin', 'randomMax']) {
       field(groupElement, name).value = group[name]
     }
@@ -203,7 +226,9 @@ function renderRuntime(state) {
   byId('manual-button').disabled = monitoring || starting || manualRunning
   byId('manual-output').disabled = monitoring || starting || manualRunning
   document.querySelectorAll('.slot-manual-button').forEach(button => { button.disabled = starting || manualRunning })
+  document.querySelectorAll('.multi-manual-button').forEach(button => { button.disabled = starting || manualRunning })
   document.querySelectorAll('.setting-input').forEach(control => { control.disabled = monitoring || starting })
+  document.querySelectorAll('.amount-group').forEach(updateGroupDisplay)
   const logs = byId('logs')
   const atBottom = logs.scrollTop + logs.clientHeight >= logs.scrollHeight - 12
   logs.textContent = (state.logs || []).join('\n')
@@ -216,6 +241,7 @@ function collectGroup(groupElement) {
     enabled: index === 0 || field(groupElement, 'enabled').checked,
     groupName: field(groupElement, 'groupName').value.trim(),
     targetAmount: Number(field(groupElement, 'targetAmount').value),
+    tenDrawEnabled: field(groupElement, 'tenDrawEnabled').checked,
     delaySeconds: Number(field(groupElement, 'delaySeconds').value),
     outputMode: field(groupElement, 'outputMode').value,
     fixedOutput: Number(field(groupElement, 'fixedOutput').value),
@@ -306,6 +332,29 @@ async function runSlotManual(groupIndex, slot) {
   }
 }
 
+async function runMultiManual(groupIndex) {
+  document.querySelectorAll('.slot-manual-button, .multi-manual-button').forEach(button => { button.disabled = true })
+  try {
+    const currentState = monitoring ? await api('GET') : await saveSettings(false)
+    let confirmedMaxStimuli = false
+    if (currentState.settings.pavlokEnabled) {
+      confirmedMaxStimuli = window.confirm('10連では確変を含めて最大14回の電撃を送信する可能性があります。実機へ送信しますか？')
+      if (!confirmedMaxStimuli) {
+        showMessage('10連手動実行をキャンセルしました。')
+        return
+      }
+    }
+    const state = await api('POST', { action: 'manual-multi', groupIndex, confirmedMaxStimuli })
+    renderRuntime(state)
+    const group = state.settings.amountGroups[groupIndex]
+    showMessage(state.monitoring ? `${group.groupName}の10連を監視キューへ予約しました。` : `${group.groupName}の10連を手動実行しました。`)
+  } catch (error) {
+    showMessage(error.message, 'error')
+  } finally {
+    await refresh()
+  }
+}
+
 async function refresh() {
   try {
     const state = await api('GET')
@@ -327,6 +376,12 @@ byId('start-button').addEventListener('click', () => run('start'))
 byId('stop-button').addEventListener('click', () => run('stop'))
 byId('manual-button').addEventListener('click', runManual)
 byId('amount-groups').addEventListener('click', event => {
+  const multiButton = event.target.closest('.multi-manual-button')
+  if (multiButton) {
+    const groupElement = multiButton.closest('.amount-group')
+    runMultiManual(Number(groupElement.dataset.groupIndex))
+    return
+  }
   const button = event.target.closest('.slot-manual-button')
   if (!button) return
   const groupElement = button.closest('.amount-group')

@@ -182,6 +182,7 @@ test('Pavlok OneComme plugin', async t => {
     assert.deepEqual(defaults.amountGroups.map(group => group.enabled), [true, false, false, false])
     assert.deepEqual(defaults.amountGroups.map(group => group.groupName), ['金額枠1', '金額枠2', '金額枠3', '金額枠4'])
     assert.deepEqual(defaults.amountGroups.map(group => group.targetAmount), [304, 500, 1000, 2000])
+    assert.deepEqual(defaults.amountGroups.map(group => group.tenDrawEnabled), [false, false, false, false])
     for (const group of defaults.amountGroups) {
       assert.equal(group.slotHitEnabled, true)
       assert.equal(group.slotBonusEnabled, true)
@@ -429,13 +430,244 @@ test('Pavlok OneComme plugin', async t => {
       body: { settings: groupedSettings([{ targetAmount: 500 }, { enabled: true, targetAmount: 500 }]) }
     })
     assert.equal(duplicate.code, 400)
-    assert.match(duplicate.response.error, /別々のびりびり対象金額/)
+    assert.match(duplicate.response.error, /重複しない金額/)
 
     const disabledDuplicate = await plugin.request({
       method: 'PUT',
       body: { settings: groupedSettings([{ targetAmount: 500 }, { enabled: false, targetAmount: 500 }]) }
     })
     assert.equal(disabledDuplicate.code, 200)
+  })
+
+  await t.test('10倍額が100～50000円に存在するときだけ10倍スイッチを保持する', async () => {
+    initialize()
+    for (const [targetAmount, expected] of [[9, false], [10, true], [5000, true], [5001, false], [Number.MAX_SAFE_INTEGER, false]]) {
+      const result = await plugin.request({
+        method: 'PUT',
+        body: { settings: settings({ targetAmount, tenDrawEnabled: true }) }
+      })
+      assert.equal(result.code, 200, result.response && result.response.error)
+      assert.equal(result.response.settings.amountGroups[0].tenDrawEnabled, expected)
+    }
+  })
+
+  await t.test('通常金額と10連金額の重複を拒否する', async () => {
+    initialize()
+    const duplicate = await plugin.request({
+      method: 'PUT',
+      body: {
+        settings: groupedSettings([
+          { targetAmount: 500, tenDrawEnabled: true },
+          { enabled: true, targetAmount: 5000 }
+        ])
+      }
+    })
+    assert.equal(duplicate.code, 400)
+    assert.match(duplicate.response.error, /通常金額と10連対象金額/)
+
+    const disabledGroup = await plugin.request({
+      method: 'PUT',
+      body: {
+        settings: groupedSettings([
+          { targetAmount: 500, tenDrawEnabled: true },
+          { enabled: false, targetAmount: 5000 }
+        ])
+      }
+    })
+    assert.equal(disabledGroup.code, 200)
+  })
+
+  await t.test('10倍スイッチONでも通常金額は1連、10倍金額は10連で処理する', async () => {
+    initialize()
+    await save(settings({ targetAmount: 500, tenDrawEnabled: true }))
+    plugin.drawLottery = group => plugin.lotteryForSlot(3, group)
+    await start()
+    plugin.subscribe('comments', [
+      comment('single-draw', { price: 500 }),
+      comment('ten-draw', { price: 5000 })
+    ])
+    await waitUntil(() => plugin.logs.some(line => line.includes('[MULTI]') && line.includes('10連完了')))
+    assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY]')).length, 11)
+    assert(plugin.logs.some(line => line.includes('[MATCH]') && line.includes('500円（1連）')))
+    assert(plugin.logs.some(line => line.includes('[MATCH]') && line.includes('5000円（10連）')))
+    assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY]') && line.includes('ハズレ～')).length, 11)
+    stop()
+  })
+
+  await t.test('10連は確変を最大4回に制限して残りの重みを再計算する', async () => {
+    initialize()
+    await save(settings({ targetAmount: 500, tenDrawEnabled: true }))
+    const exclusions = []
+    plugin.drawLottery = (group, excludedSlots) => {
+      exclusions.push([...excludedSlots])
+      return excludedSlots.has(2)
+        ? plugin.lotteryForSlot(1, group, excludedSlots)
+        : plugin.lotteryForSlot(2, group, excludedSlots)
+    }
+    await start()
+    plugin.subscribe('comments', [comment('bonus-cap', { price: 5000 })])
+    await waitUntil(() => plugin.logs.some(line => line.includes('[MULTI]') && line.includes('10連完了')))
+    const lotteries = plugin.logs.filter(line => line.includes('[LOTTERY]'))
+    assert.equal(lotteries.length, 10)
+    assert.equal(lotteries.filter(line => line.includes('スーパービリビリタイム')).length, 4)
+    assert.equal(lotteries.filter(line => line.includes('ビリビリタイム（電撃1回）')).length, 6)
+    assert(exclusions.slice(0, 4).every(slots => slots.length === 0))
+    assert(exclusions.slice(4).every(slots => slots.length === 1 && slots[0] === 2))
+    assert(plugin.logs.some(line => line.includes('予定電撃14回') && line.includes('DRY-RUN14回')))
+    stop()
+  })
+
+  await t.test('10連は電撃失敗後も次の抽選へ進み同じ確変の2撃目だけを中止する', async () => {
+    initialize()
+    const calls = []
+    let stimulusNumber = 0
+    plugin.loadInitialToken = () => 'initial-token'
+    global.fetch = async (url, options) => {
+      calls.push({ url, options })
+      if (url.includes('/api/v5/user/')) return { status: 200, json: async () => ({ user: { token: 'runtime-token' } }) }
+      stimulusNumber += 1
+      return { status: stimulusNumber === 1 ? 500 : 200, json: async () => ({}) }
+    }
+    const enabled = settings({ pavlokEnabled: true, targetAmount: 500, tenDrawEnabled: true })
+    plugin.store.set('settings', enabled)
+    plugin.settings = enabled
+    let drawNumber = 0
+    plugin.drawLottery = group => plugin.lotteryForSlot(drawNumber++ === 0 ? 2 : 1, group)
+    await start()
+    plugin.subscribe('comments', [comment('failure-continues', { price: 5000 })])
+    await waitUntil(() => plugin.logs.some(line => line.includes('[MULTI]') && line.includes('10連完了')))
+    const stimulusCalls = calls.filter(call => call.url.includes('/stimulus/send'))
+    assert.equal(stimulusCalls.length, 10)
+    assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY]')).length, 10)
+    assert(plugin.logs.some(line => line.includes('送信成功9回') && line.includes('失敗位置=1')))
+    stop()
+  })
+
+  await t.test('10連の401後は更新tokenを次の抽選から使用する', async () => {
+    initialize()
+    const calls = []
+    let userTokenNumber = 0
+    let stimulusNumber = 0
+    plugin.loadInitialToken = () => 'initial-token'
+    global.fetch = async (url, options) => {
+      calls.push({ url, options })
+      if (url.includes('/api/v5/user/')) {
+        userTokenNumber += 1
+        return { status: 200, json: async () => ({ user: { token: `runtime-${userTokenNumber}` } }) }
+      }
+      stimulusNumber += 1
+      return { status: stimulusNumber === 1 ? 401 : 200, json: async () => ({}) }
+    }
+    const enabled = settings({ pavlokEnabled: true, targetAmount: 500, tenDrawEnabled: true })
+    plugin.store.set('settings', enabled)
+    plugin.settings = enabled
+    let drawNumber = 0
+    plugin.drawLottery = group => plugin.lotteryForSlot(drawNumber++ === 0 ? 2 : drawNumber === 2 ? 1 : 3, group)
+    await start()
+    plugin.subscribe('comments', [comment('refresh-next-draw', { price: 5000 })])
+    await waitUntil(() => plugin.logs.some(line => line.includes('[MULTI]') && line.includes('10連完了')))
+    const stimulusCalls = calls.filter(call => call.url.includes('/stimulus/send'))
+    assert.equal(stimulusCalls.length, 2)
+    assert.equal(stimulusCalls[0].options.headers.Authorization, 'Bearer runtime-1')
+    assert.equal(stimulusCalls[1].options.headers.Authorization, 'Bearer runtime-2')
+    assert.equal(calls.filter(call => call.url.includes('/api/v5/user/')).length, 2)
+    stop()
+  })
+
+  await t.test('10連のWordParty演出は重複せず完了後に次のFIFO予約へ進む', async () => {
+    initialize()
+    await save(settings({
+      wordPartyEnabled: true,
+      targetAmount: 500,
+      tenDrawEnabled: true,
+      wordPartyHitId: 'HIT00001',
+      wordPartyBonusId: 'BONUS001',
+      wordPartyMiss1Id: 'MISS0001',
+      wordPartyMiss2Id: 'MISS0002',
+      wordPartyMiss3Id: 'MISS0003',
+      wordPartyMiss4Id: 'MISS0004'
+    }))
+    let activeCalls = 0
+    let maximumActiveCalls = 0
+    let completedCalls = 0
+    global.fetch = async () => {
+      activeCalls += 1
+      maximumActiveCalls = Math.max(maximumActiveCalls, activeCalls)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      activeCalls -= 1
+      completedCalls += 1
+      return { status: 204 }
+    }
+    plugin.drawLottery = group => plugin.lotteryForSlot(3, group)
+    await start()
+    plugin.subscribe('comments', [
+      comment('multi-wordparty', { price: 5000 }),
+      comment('after-multi', { price: 500 })
+    ])
+    await waitUntil(() => completedCalls === 11, 2000)
+    assert.equal(maximumActiveCalls, 1)
+    const multiCompleteIndex = plugin.logs.findIndex(line => line.includes('[MULTI]') && line.includes('10連完了'))
+    const nextMatchIndex = plugin.logs.findIndex(line => line.includes('[MATCH]') && line.includes('500円（1連）'))
+    assert(multiCompleteIndex >= 0)
+    assert(nextMatchIndex > multiCompleteIndex)
+    stop()
+  })
+
+  await t.test('監視停止で実行中の10連の残りを破棄する', async () => {
+    initialize()
+    await save(settings({
+      wordPartyEnabled: true,
+      targetAmount: 500,
+      tenDrawEnabled: true,
+      wordPartyHitId: 'HIT00001',
+      wordPartyBonusId: 'BONUS001',
+      wordPartyMiss1Id: 'MISS0001',
+      wordPartyMiss2Id: 'MISS0002',
+      wordPartyMiss3Id: 'MISS0003',
+      wordPartyMiss4Id: 'MISS0004',
+      wordPartyMiss1DurationSeconds: 0.2
+    }))
+    global.fetch = async () => ({ status: 204 })
+    plugin.drawLottery = group => plugin.lotteryForSlot(3, group)
+    await start()
+    plugin.subscribe('comments', [comment('stop-multi', { price: 5000 })])
+    await waitUntil(() => plugin.logs.some(line => line.includes('[WAIT] #1 1/10')))
+    stop()
+    await new Promise(resolve => setTimeout(resolve, 230))
+    assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY]')).length, 1)
+    assert(plugin.logs.some(line => line.includes('[MULTI] #1 10連中止 / 完了1/10')))
+    assert(!plugin.logs.some(line => line.includes('[MULTI] #1 10連完了')))
+  })
+
+  await t.test('10連手動実行はDRY-RUNで10回処理し実機ONでは最大14回の確認を必須にする', async () => {
+    initialize()
+    await save(settings())
+    plugin.drawLottery = group => plugin.lotteryForSlot(3, group)
+    const dryRun = await plugin.request({ method: 'POST', body: { action: 'manual-multi', groupIndex: 0 } })
+    assert.equal(dryRun.code, 200)
+    assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY] #MANUAL')).length, 10)
+    assert(plugin.logs.some(line => line.includes('[MULTI] #MANUAL 10連完了')))
+
+    const enabled = settings({ pavlokEnabled: true })
+    plugin.store.set('settings', enabled)
+    plugin.settings = enabled
+    const unconfirmed = await plugin.request({ method: 'POST', body: { action: 'manual-multi', groupIndex: 0 } })
+    assert.equal(unconfirmed.code, 400)
+    assert.match(unconfirmed.response.error, /最大14回の電撃確認/)
+  })
+
+  await t.test('監視中の10連手動実行はFIFO予約として処理する', async () => {
+    initialize()
+    await save(settings())
+    plugin.drawLottery = group => plugin.lotteryForSlot(3, group)
+    await start()
+    const result = await plugin.request({ method: 'POST', body: { action: 'manual-multi', groupIndex: 0 } })
+    assert.equal(result.code, 200)
+    await waitUntil(() => plugin.logs.some(line => line.includes('[MULTI]') && line.includes('10連完了')))
+    assert(plugin.logs.some(line => line.includes('[QUEUE]') && line.includes('10連手動実行予約')))
+    assert(plugin.logs.some(line => line.includes('[MANUAL]') && line.includes('10連手動実行')))
+    assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY]')).length, 10)
+    stop()
   })
 
   await t.test('金額枠名は各枠で変更でき1～40文字に制限する', async () => {
@@ -1289,6 +1521,7 @@ test('Pavlok OneComme plugin', async t => {
     initialize([], legacySettings)
     const group = plugin.settings.amountGroups[0]
     assert.equal(group.targetAmount, 700)
+    assert.equal(group.tenDrawEnabled, false)
     assert.equal(group.outputMode, 'random')
     assert.equal(group.fixedOutput, 30)
     assert.equal(group.randomMin, 25)
@@ -1348,6 +1581,7 @@ test('Pavlok OneComme plugin', async t => {
     assert.equal(plugin.settings.ignoreInitialHistory, false)
     assert.equal(group1.enabled, true)
     assert.equal(group1.targetAmount, 1234)
+    assert.equal(group1.tenDrawEnabled, false)
     assert.equal(group1.delaySeconds, 3)
     assert.equal(group1.outputMode, 'random')
     assert.equal(group1.fixedOutput, 45)

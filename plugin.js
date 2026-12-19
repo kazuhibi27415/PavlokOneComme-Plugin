@@ -10,7 +10,7 @@ try {
   safeStorage = null
 }
 
-const VERSION = '1.6.0'
+const VERSION = '1.7.0'
 const UID = 'com.kaz.pavlok-superchat'
 const PAVLOK_USER_URL = 'https://api.pavlok.com/api/v5/user/'
 const PAVLOK_STIMULUS_URL = 'https://api.pavlok.com/api/v5/stimulus/send'
@@ -19,6 +19,8 @@ const MAX_RECENT_COMMENTS = 10000
 const MAX_RECENT_SUPERCHATS = 5000
 const MAX_LOG_LINES = 500
 const MAX_LOG_BYTES = 1024 * 1024
+const MIN_JPY_SUPER_CHAT_AMOUNT = 100
+const MAX_JPY_SUPER_CHAT_AMOUNT = 50000
 
 const SLOT_DEFINITIONS = Object.freeze([
   { slot: 1, label: 'あたり', enabledField: 'slotHitEnabled', weightField: 'slotHitWeight', nameField: 'slotHitName', idField: 'wordPartyHitId', durationField: 'wordPartyHitDurationSeconds', stimulusCount: 1, firstDelayField: 'hitDelaySeconds' },
@@ -41,6 +43,7 @@ function createDefaultGroup(index) {
     enabled: index === 0,
     groupName: `金額枠${index + 1}`,
     targetAmount: DEFAULT_TARGET_AMOUNTS[index],
+    tenDrawEnabled: false,
     outputMode: 'fixed',
     fixedOutput: 50,
     randomMin: 30,
@@ -213,6 +216,9 @@ function validateAmountGroup(rawGroup, index, wordPartyEnabled) {
   if (!Number.isSafeInteger(targetAmount) || targetAmount <= 0) {
     throw new Error(`${groupLabel}のびりびり対象金額は1以上の整数で指定してください。`)
   }
+  const tenDrawAmount = targetAmount <= Math.floor(Number.MAX_SAFE_INTEGER / 10) ? targetAmount * 10 : null
+  const tenDrawAvailable = tenDrawAmount != null && tenDrawAmount >= MIN_JPY_SUPER_CHAT_AMOUNT && tenDrawAmount <= MAX_JPY_SUPER_CHAT_AMOUNT
+  const tenDrawEnabled = tenDrawAvailable && input.tenDrawEnabled === true
   const outputMode = input.outputMode === 'random' ? 'random' : input.outputMode === 'fixed' ? 'fixed' : null
   if (!outputMode) throw new Error(`${groupLabel}の出力方法が不正です。`)
   const randomMin = outputNumber(input.randomMin, `${groupLabel}のランダム下限`)
@@ -225,6 +231,7 @@ function validateAmountGroup(rawGroup, index, wordPartyEnabled) {
     enabled,
     groupName,
     targetAmount,
+    tenDrawEnabled,
     outputMode,
     fixedOutput: outputNumber(input.fixedOutput, `${groupLabel}の固定出力`),
     randomMin,
@@ -258,9 +265,11 @@ function validateSettings(rawInput) {
   }
   const wordPartyEnabled = input.wordPartyEnabled === true
   const amountGroups = DEFAULT_TARGET_AMOUNTS.map((_, index) => validateAmountGroup(input.amountGroups[index], index, wordPartyEnabled))
-  const activeAmounts = amountGroups.filter(group => group.enabled).map(group => group.targetAmount)
+  const activeAmounts = amountGroups
+    .filter(group => group.enabled)
+    .flatMap(group => group.tenDrawEnabled ? [group.targetAmount, group.targetAmount * 10] : [group.targetAmount])
   if (new Set(activeAmounts).size !== activeAmounts.length) {
-    throw new Error('有効な金額枠には別々のびりびり対象金額を指定してください。')
+    throw new Error('有効な金額枠の通常金額と10連対象金額には、重複しない金額を指定してください。')
   }
   return {
     pavlokEnabled: input.pavlokEnabled === true,
@@ -424,7 +433,21 @@ const plugin = {
       this.record('INFO', '[SKIP] 整数円でないため対象外')
       return
     }
-    const groupIndex = this.settings.amountGroups.findIndex(group => group.enabled && group.targetAmount === event.price)
+    let groupIndex = -1
+    let drawTotal = 1
+    for (let index = 0; index < this.settings.amountGroups.length; index += 1) {
+      const group = this.settings.amountGroups[index]
+      if (!group.enabled) continue
+      if (group.targetAmount === event.price) {
+        groupIndex = index
+        break
+      }
+      if (group.tenDrawEnabled && group.targetAmount * 10 === event.price) {
+        groupIndex = index
+        drawTotal = 10
+        break
+      }
+    }
     if (groupIndex < 0) {
       this.record('INFO', `[SKIP] ${event.paidText}は発火対象外`)
       return
@@ -435,9 +458,10 @@ const plugin = {
       number: this.jobNumber,
       event,
       groupIndex,
+      drawTotal,
       readyAt: Date.now() + group.delaySeconds * 1000
     })
-    this.record('INFO', `[QUEUE] #${this.jobNumber} ${group.groupName} / ${event.paidText} 予約 (delay=${group.delaySeconds}s)`)
+    this.record('INFO', `[QUEUE] #${this.jobNumber} ${group.groupName} / ${event.paidText} ${drawTotal === 10 ? '10連' : '1連'}予約 (delay=${group.delaySeconds}s)`)
     this.processQueue()
   },
 
@@ -458,28 +482,28 @@ const plugin = {
     return Math.floor(Math.random() * (group.randomMax - group.randomMin + 1)) + group.randomMin
   },
 
-  activeLotterySlots(group = this.settings.amountGroups[0]) {
+  activeLotterySlots(group = this.settings.amountGroups[0], excludedSlots = new Set()) {
     return SLOT_DEFINITIONS
-      .filter(definition => definition.enabledField == null || group[definition.enabledField])
+      .filter(definition => !excludedSlots.has(definition.slot) && (definition.enabledField == null || group[definition.enabledField]))
       .map(definition => definition.slot)
   },
 
-  drawLottery(group = this.settings.amountGroups[0]) {
-    const activeDefinitions = SLOT_DEFINITIONS.filter(definition => definition.enabledField == null || group[definition.enabledField])
+  drawLottery(group = this.settings.amountGroups[0], excludedSlots = new Set()) {
+    const activeDefinitions = SLOT_DEFINITIONS.filter(definition => !excludedSlots.has(definition.slot) && (definition.enabledField == null || group[definition.enabledField]))
     const totalWeight = activeDefinitions.reduce((total, definition) => total + group[definition.weightField], 0)
     const selectedWeight = Math.random() * totalWeight
     let cumulativeWeight = 0
     for (const definition of activeDefinitions) {
       cumulativeWeight += group[definition.weightField]
-      if (selectedWeight < cumulativeWeight) return this.lotteryForSlot(definition.slot, group)
+      if (selectedWeight < cumulativeWeight) return this.lotteryForSlot(definition.slot, group, excludedSlots)
     }
-    return this.lotteryForSlot(activeDefinitions[activeDefinitions.length - 1].slot, group)
+    return this.lotteryForSlot(activeDefinitions[activeDefinitions.length - 1].slot, group, excludedSlots)
   },
 
-  lotteryForSlot(slot, group = this.settings.amountGroups[0]) {
+  lotteryForSlot(slot, group = this.settings.amountGroups[0], excludedSlots = new Set()) {
     const definition = SLOT_DEFINITIONS.find(item => item.slot === slot)
     if (!definition) throw new Error('抽選枠が不正です。')
-    const activeSlots = this.activeLotterySlots(group)
+    const activeSlots = this.activeLotterySlots(group, excludedSlots)
     const activeIndex = activeSlots.indexOf(slot)
     const totalWeight = activeSlots.reduce((total, activeSlot) => {
       const activeDefinition = SLOT_DEFINITIONS.find(item => item.slot === activeSlot)
@@ -506,6 +530,10 @@ const plugin = {
     return `${position}/${lottery.totalSlots}・重み${lottery.weight}/${lottery.totalWeight}`
   },
 
+  jobSequenceLabel(job) {
+    return job.drawTotal > 1 && job.drawSequence ? ` ${job.drawSequence}/${job.drawTotal}` : ''
+  },
+
   wordPartyEffect(lottery, group) {
     const definition = SLOT_DEFINITIONS.find(item => item.slot === lottery.slot)
     if (!definition) return null
@@ -515,7 +543,7 @@ const plugin = {
   async triggerWordParty(job, lottery, group) {
     if (!this.settings.wordPartyEnabled) return true
     const effect = this.wordPartyEffect(lottery, group)
-    const prefix = `[WORDPARTY] #${job.number}`
+    const prefix = `[WORDPARTY] #${job.number}${this.jobSequenceLabel(job)}`
     if (!effect || !effect.id) {
       this.record('WARN', `${prefix} ${this.lotterySlotLabel(lottery)}の演出IDがありません。`)
       return false
@@ -544,43 +572,57 @@ const plugin = {
     if (!this.settings.wordPartyEnabled) return true
     const effect = this.wordPartyEffect(lottery, group)
     if (!effect || effect.durationSeconds <= 0) return true
-    this.record('INFO', `[WAIT] #${job.number} ${effect.name}の演出時間 ${effect.durationSeconds}s`)
+    this.record('INFO', `[WAIT] #${job.number}${this.jobSequenceLabel(job)} ${effect.name}の演出時間 ${effect.durationSeconds}s`)
     const remaining = effect.durationSeconds * 1000 - (Date.now() - startedAt)
     if (remaining <= 0) return true
     return this.waitWhileRunning(remaining, generation, allowManual)
   },
 
   async runLotteryStimuli(job, count, output, generation, firstDelaySeconds, secondDelaySeconds, allowManual = false) {
+    const stats = { planned: count, sent: 0, dryRun: 0, failed: false, cancelled: false }
     for (let index = 1; index <= count; index += 1) {
       const delaySeconds = index === 1 ? firstDelaySeconds : secondDelaySeconds
       if (delaySeconds > 0) {
         const sequence = count > 1 ? ` ${index}/${count}` : ''
-        this.record('INFO', `[WAIT] #${job.number} 電撃${sequence}まで ${delaySeconds}s`)
-        if (!(await this.waitWhileRunning(delaySeconds * 1000, generation, allowManual))) return false
+        this.record('INFO', `[WAIT] #${job.number}${this.jobSequenceLabel(job)} 電撃${sequence}まで ${delaySeconds}s`)
+        if (!(await this.waitWhileRunning(delaySeconds * 1000, generation, allowManual))) {
+          stats.cancelled = true
+          return stats
+        }
       }
-      if (this.generation !== generation || (!this.monitoring && !(allowManual && this.manualRunning))) return false
+      if (this.generation !== generation || (!this.monitoring && !(allowManual && this.manualRunning))) {
+        stats.cancelled = true
+        return stats
+      }
       const sequence = count > 1 ? ` ${index}/${count}` : ''
       if (!this.settings.pavlokEnabled) {
-        this.record('INFO', `[DRY-RUN] #${job.number} 電撃${sequence} output=${output}（Pavlokには送信していません）`)
+        this.record('INFO', `[DRY-RUN] #${job.number}${this.jobSequenceLabel(job)} 電撃${sequence} output=${output}（Pavlokには送信していません）`)
+        stats.dryRun += 1
         continue
       }
       const result = await this.sendStimulus(job, output, index, count)
-      if (!result.ok) return false
+      if (!result.ok) {
+        stats.failed = true
+        stats.failureSequence = index
+        stats.status = result.status
+        return stats
+      }
+      stats.sent += 1
     }
-    return true
+    return stats
   },
 
   async executeLottery(job, lottery, group, generation, allowManual = false) {
-    this.record('INFO', `[LOTTERY] #${job.number} ${group.groupName} / ${this.lotterySlotLabel(lottery)} ${lottery.name}${lottery.stimulusCount ? `（電撃${lottery.stimulusCount}回）` : '（電撃なし）'}`)
+    this.record('INFO', `[LOTTERY] #${job.number}${this.jobSequenceLabel(job)} ${group.groupName} / ${this.lotterySlotLabel(lottery)} ${lottery.name}${lottery.stimulusCount ? `（電撃${lottery.stimulusCount}回）` : '（電撃なし）'}`)
     const wordPartyStartedAt = Date.now()
     const wordPartyPromise = this.triggerWordParty(job, lottery, group)
     const wordPartyDurationPromise = this.reserveWordPartyDuration(job, lottery, group, generation, wordPartyStartedAt, allowManual)
     if (!lottery.stimulusCount) {
       await Promise.all([wordPartyPromise, wordPartyDurationPromise])
-      return
+      return { planned: 0, sent: 0, dryRun: 0, failed: false, cancelled: false }
     }
     const output = this.selectOutput(group)
-    this.record('INFO', `[OUTPUT] #${job.number} ${group.outputMode === 'fixed' ? '固定' : 'ランダム'} ${output}`)
+    this.record('INFO', `[OUTPUT] #${job.number}${this.jobSequenceLabel(job)} ${group.outputMode === 'fixed' ? '固定' : 'ランダム'} ${output}`)
     const definition = SLOT_DEFINITIONS.find(item => item.slot === lottery.slot)
     const firstDelaySeconds = this.settings.wordPartyEnabled
       ? (Number.isFinite(lottery.firstDelaySeconds) ? lottery.firstDelaySeconds : definition && definition.firstDelayField ? group[definition.firstDelayField] : 0)
@@ -588,11 +630,46 @@ const plugin = {
     const secondDelaySeconds = Number.isFinite(lottery.secondDelaySeconds)
       ? lottery.secondDelaySeconds
       : definition && definition.secondDelayField ? group[definition.secondDelayField] : 0
-    await Promise.all([
+    const results = await Promise.all([
       wordPartyPromise,
       wordPartyDurationPromise,
       this.runLotteryStimuli(job, lottery.stimulusCount, output, generation, firstDelaySeconds, secondDelaySeconds, allowManual)
     ])
+    return results[2]
+  },
+
+  async executeMultiLottery(job, group, generation, allowManual = false) {
+    const summary = { results: [], planned: 0, sent: 0, dryRun: 0, failures: [], cancelled: false }
+    let bonusCount = 0
+    this.record('INFO', `[MULTI] #${job.number} ${group.groupName} 10連開始`)
+    for (let drawSequence = 1; drawSequence <= 10; drawSequence += 1) {
+      const active = this.generation === generation && (this.monitoring || (allowManual && this.manualRunning))
+      if (!active) {
+        summary.cancelled = true
+        break
+      }
+      const excludedSlots = bonusCount >= 4 ? new Set([2]) : new Set()
+      const lottery = this.drawLottery(group, excludedSlots)
+      if (lottery.slot === 2) bonusCount += 1
+      const drawJob = { ...job, drawSequence, drawTotal: 10 }
+      const stats = await this.executeLottery(drawJob, lottery, group, generation, allowManual)
+      summary.results.push(lottery.name)
+      summary.planned += stats.planned
+      summary.sent += stats.sent
+      summary.dryRun += stats.dryRun
+      if (stats.failed) summary.failures.push(drawSequence)
+      if (stats.cancelled) {
+        summary.cancelled = true
+        break
+      }
+    }
+    if (summary.cancelled) {
+      this.record('INFO', `[MULTI] #${job.number} 10連中止 / 完了${summary.results.length}/10`)
+      return summary
+    }
+    const failureText = summary.failures.length ? summary.failures.join(',') : 'なし'
+    this.record('INFO', `[MULTI] #${job.number} 10連完了 / 結果=${summary.results.join('、')} / 予定電撃${summary.planned}回 / 送信成功${summary.sent}回 / DRY-RUN${summary.dryRun}回 / 失敗位置=${failureText}`)
+    return summary
   },
 
   async processQueue() {
@@ -611,9 +688,15 @@ const plugin = {
           this.record('ERROR', `[QUEUE] #${job.number} 対象の金額枠が無効なため破棄しました。`)
           continue
         }
+        if (job.manualMulti || job.drawTotal === 10) {
+          if (job.manualMulti) this.record('INFO', `[MANUAL] #${job.number} ${group.groupName} / 10連手動実行`)
+          else this.record('INFO', `[MATCH] #${job.number} ${group.groupName} / ${job.event.price}円（10連）`)
+          await this.executeMultiLottery(job, group, generation)
+          continue
+        }
         const lottery = job.manualSlot ? this.lotteryForSlot(job.manualSlot, group) : this.drawLottery(group)
         if (job.manualSlot) this.record('INFO', `[MANUAL] #${job.number} ${lottery.name} 手動実行`)
-        else this.record('INFO', `[MATCH] #${job.number} ${group.groupName} / ${job.event.price}円`)
+        else this.record('INFO', `[MATCH] #${job.number} ${group.groupName} / ${job.event.price}円（1連）`)
         await this.executeLottery(job, lottery, group, generation)
       }
     } finally {
@@ -693,7 +776,7 @@ const plugin = {
 
   async sendStimulus(job, output, sequence = 1, total = 1) {
     const label = total > 1 ? ` ${sequence}/${total}` : ''
-    this.record('INFO', `[PAVLOK] #${job.number} 電撃${label} output=${output} 送信`)
+    this.record('INFO', `[PAVLOK] #${job.number}${this.jobSequenceLabel(job)} 電撃${label} output=${output} 送信`)
     let response
     try {
       response = await this.fetchWithTimeout(PAVLOK_STIMULUS_URL, {
@@ -707,18 +790,18 @@ const plugin = {
         redirect: 'manual'
       })
     } catch (_) {
-      this.record('ERROR', `[PAVLOK] #${job.number} 通信失敗。再送しません。`)
+      this.record('ERROR', `[PAVLOK] #${job.number}${this.jobSequenceLabel(job)} 通信失敗。再送しません。`)
       return { ok: false, status: null }
     }
     if (response.status >= 200 && response.status < 300) {
-      this.record('INFO', `[PAVLOK] #${job.number} OK (HTTP ${response.status})`)
+      this.record('INFO', `[PAVLOK] #${job.number}${this.jobSequenceLabel(job)} OK (HTTP ${response.status})`)
       return { ok: true, status: response.status }
     }
-    this.record('ERROR', `[PAVLOK] #${job.number} ERROR (HTTP ${response.status})。再送しません。`)
+    this.record('ERROR', `[PAVLOK] #${job.number}${this.jobSequenceLabel(job)} ERROR (HTTP ${response.status})。再送しません。`)
     if (response.status === 401 || response.status === 403) {
       try {
         await this.refreshRuntimeToken()
-        this.record('INFO', '[PAVLOK AUTH] token更新済み。次の予約から使用します。')
+        this.record('INFO', '[PAVLOK AUTH] token更新済み。次の抽選または予約から使用します。')
       } catch (error) {
         this.record('ERROR', `[PAVLOK AUTH] token更新失敗: ${error.message}`)
       }
@@ -816,6 +899,36 @@ const plugin = {
     }
   },
 
+  async runMultiManual(groupValue, confirmedMaxStimuli) {
+    const groupIndex = groupValue == null ? 0 : Number(groupValue)
+    if (!Number.isInteger(groupIndex) || groupIndex < 0 || groupIndex >= this.settings.amountGroups.length) {
+      throw new Error('10連手動実行の金額枠が不正です。')
+    }
+    const group = this.settings.amountGroups[groupIndex]
+    if (!group.enabled) throw new Error('無効な金額枠は10連手動実行できません。')
+    if (this.starting) throw new Error('監視の開始処理中は手動実行できません。')
+    if (this.settings.pavlokEnabled && confirmedMaxStimuli !== true) {
+      throw new Error('実機送信ONの10連手動実行には、最大14回の電撃確認が必要です。')
+    }
+    if (this.monitoring) {
+      this.jobNumber += 1
+      this.queue.push({ number: this.jobNumber, groupIndex, manualMulti: true, drawTotal: 10, readyAt: Date.now() })
+      this.record('INFO', `[QUEUE] #${this.jobNumber} ${group.groupName} / 10連手動実行予約`)
+      this.processQueue()
+      return
+    }
+    if (this.manualRunning) throw new Error('手動実行中です。完了までお待ちください。')
+    this.manualRunning = true
+    const generation = this.generation
+    try {
+      if (this.settings.pavlokEnabled) await this.refreshRuntimeToken()
+      this.record('INFO', `[MANUAL] #MANUAL ${group.groupName} / 10連手動実行`)
+      await this.executeMultiLottery({ number: 'MANUAL', groupIndex, manualMulti: true, drawTotal: 10 }, group, generation, true)
+    } finally {
+      this.manualRunning = false
+    }
+  },
+
   publicState() {
     return {
       version: VERSION,
@@ -863,6 +976,10 @@ const plugin = {
       }
       if (req.method === 'POST' && body.action === 'manual-slot') {
         await this.runSlotManual(body.groupIndex, body.slot)
+        return { code: 200, response: this.publicState() }
+      }
+      if (req.method === 'POST' && body.action === 'manual-multi') {
+        await this.runMultiManual(body.groupIndex, body.confirmedMaxStimuli)
         return { code: 200, response: this.publicState() }
       }
       return { code: 405, response: { error: '対応していない操作です。' } }
