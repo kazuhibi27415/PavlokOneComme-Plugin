@@ -123,6 +123,7 @@ function groupMarkup(index) {
         </div>
         <p class="lottery-summary hint"></p>
         <div class="multi-manual-row">
+          <button class="single-manual-button" type="button">1連手動実行</button>
           <button class="multi-manual-button" type="button">10連手動実行</button>
           <span class="warning">確変は最大4回、電撃は最大14回です。</span>
         </div>
@@ -226,6 +227,7 @@ function renderRuntime(state) {
   byId('manual-button').disabled = monitoring || starting || manualRunning
   byId('manual-output').disabled = monitoring || starting || manualRunning
   document.querySelectorAll('.slot-manual-button').forEach(button => { button.disabled = starting || manualRunning })
+  document.querySelectorAll('.single-manual-button').forEach(button => { button.disabled = starting || manualRunning })
   document.querySelectorAll('.multi-manual-button').forEach(button => { button.disabled = starting || manualRunning })
   document.querySelectorAll('.setting-input').forEach(control => { control.disabled = monitoring || starting })
   document.querySelectorAll('.amount-group').forEach(updateGroupDisplay)
@@ -332,8 +334,23 @@ async function runSlotManual(groupIndex, slot) {
   }
 }
 
+async function runSingleManual(groupIndex) {
+  document.querySelectorAll('.slot-manual-button, .single-manual-button, .multi-manual-button').forEach(button => { button.disabled = true })
+  try {
+    if (!monitoring) await saveSettings(false)
+    const state = await api('POST', { action: 'manual-single', groupIndex })
+    renderRuntime(state)
+    const group = state.settings.amountGroups[groupIndex]
+    showMessage(state.monitoring ? `${group.groupName}の1連を監視キューへ予約しました。` : `${group.groupName}の1連を手動実行しました。`)
+  } catch (error) {
+    showMessage(error.message, 'error')
+  } finally {
+    await refresh()
+  }
+}
+
 async function runMultiManual(groupIndex) {
-  document.querySelectorAll('.slot-manual-button, .multi-manual-button').forEach(button => { button.disabled = true })
+  document.querySelectorAll('.slot-manual-button, .single-manual-button, .multi-manual-button').forEach(button => { button.disabled = true })
   try {
     const currentState = monitoring ? await api('GET') : await saveSettings(false)
     let confirmedMaxStimuli = false
@@ -376,6 +393,12 @@ byId('start-button').addEventListener('click', () => run('start'))
 byId('stop-button').addEventListener('click', () => run('stop'))
 byId('manual-button').addEventListener('click', runManual)
 byId('amount-groups').addEventListener('click', event => {
+  const singleButton = event.target.closest('.single-manual-button')
+  if (singleButton) {
+    const groupElement = singleButton.closest('.amount-group')
+    runSingleManual(Number(groupElement.dataset.groupIndex))
+    return
+  }
   const multiButton = event.target.closest('.multi-manual-button')
   if (multiButton) {
     const groupElement = multiButton.closest('.amount-group')

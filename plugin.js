@@ -10,7 +10,7 @@ try {
   safeStorage = null
 }
 
-const VERSION = '1.7.0'
+const VERSION = '1.7.1'
 const UID = 'com.kaz.pavlok-superchat'
 const PAVLOK_USER_URL = 'https://api.pavlok.com/api/v5/user/'
 const PAVLOK_STIMULUS_URL = 'https://api.pavlok.com/api/v5/stimulus/send'
@@ -696,6 +696,7 @@ const plugin = {
         }
         const lottery = job.manualSlot ? this.lotteryForSlot(job.manualSlot, group) : this.drawLottery(group)
         if (job.manualSlot) this.record('INFO', `[MANUAL] #${job.number} ${lottery.name} 手動実行`)
+        else if (job.manualSingle) this.record('INFO', `[MANUAL] #${job.number} ${group.groupName} / 1連手動実行 / ${lottery.name}`)
         else this.record('INFO', `[MATCH] #${job.number} ${group.groupName} / ${job.event.price}円（1連）`)
         await this.executeLottery(job, lottery, group, generation)
       }
@@ -899,6 +900,34 @@ const plugin = {
     }
   },
 
+  async runSingleManual(groupValue) {
+    const groupIndex = groupValue == null ? 0 : Number(groupValue)
+    if (!Number.isInteger(groupIndex) || groupIndex < 0 || groupIndex >= this.settings.amountGroups.length) {
+      throw new Error('1連手動実行の金額枠が不正です。')
+    }
+    const group = this.settings.amountGroups[groupIndex]
+    if (!group.enabled) throw new Error('無効な金額枠は1連手動実行できません。')
+    if (this.starting) throw new Error('監視の開始処理中は手動実行できません。')
+    if (this.monitoring) {
+      this.jobNumber += 1
+      this.queue.push({ number: this.jobNumber, groupIndex, manualSingle: true, drawTotal: 1, readyAt: Date.now() })
+      this.record('INFO', `[QUEUE] #${this.jobNumber} ${group.groupName} / 1連手動実行予約`)
+      this.processQueue()
+      return
+    }
+    if (this.manualRunning) throw new Error('手動実行中です。完了までお待ちください。')
+    this.manualRunning = true
+    const generation = this.generation
+    try {
+      if (this.settings.pavlokEnabled) await this.refreshRuntimeToken()
+      const lottery = this.drawLottery(group)
+      this.record('INFO', `[MANUAL] #MANUAL ${group.groupName} / 1連手動実行 / ${lottery.name}`)
+      await this.executeLottery({ number: 'MANUAL', groupIndex, manualSingle: true, drawTotal: 1 }, lottery, group, generation, true)
+    } finally {
+      this.manualRunning = false
+    }
+  },
+
   async runMultiManual(groupValue, confirmedMaxStimuli) {
     const groupIndex = groupValue == null ? 0 : Number(groupValue)
     if (!Number.isInteger(groupIndex) || groupIndex < 0 || groupIndex >= this.settings.amountGroups.length) {
@@ -976,6 +1005,10 @@ const plugin = {
       }
       if (req.method === 'POST' && body.action === 'manual-slot') {
         await this.runSlotManual(body.groupIndex, body.slot)
+        return { code: 200, response: this.publicState() }
+      }
+      if (req.method === 'POST' && body.action === 'manual-single') {
+        await this.runSingleManual(body.groupIndex)
         return { code: 200, response: this.publicState() }
       }
       if (req.method === 'POST' && body.action === 'manual-multi') {

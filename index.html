@@ -10,7 +10,7 @@
   <main class="container">
     <header>
       <div>
-        <h1>Pavlok Super Chat Controller <small>v1.7.0</small></h1>
+        <h1>Pavlok Super Chat Controller <small>v1.7.1</small></h1>
         <p>最大4つの通常金額と、使用時はその10倍金額の10連抽選に対応します。</p>
       </div>
       <span id="monitor-badge" class="badge stopped">停止中</span>
@@ -44,6 +44,7 @@
       <div id="amount-groups" class="amount-groups" aria-label="金額枠ごとの設定"></div>
       <p class="hint">演出時間はWordParty呼び出し開始から数え、その時間と同じ抽選の電撃処理が終わるまで次の予約を開始しません。</p>
       <p class="hint">各枠の「手動実行」は、選択した金額枠のWordParty演出・待機時間・電撃回数・出力設定を一式で実行します。監視中はFIFO末尾へ予約します。</p>
+      <p class="hint">「1連手動実行」は選択した金額枠の重み付き抽選を1回行い、通常の1連と同じ処理を確認します。</p>
       <p class="hint">「10連手動実行」は同じ金額枠の抽選を10回続けて確認します。10連中は演出と電撃を順番に完了させ、別の予約を割り込ませません。</p>
       <p class="warning">実機送信ONで電撃ありの枠を手動実行すると、その金額枠の出力設定でPavlokへ実際に電撃を送信します。</p>
     </section>

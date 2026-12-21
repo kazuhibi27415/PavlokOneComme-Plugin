@@ -423,6 +423,32 @@ test('Pavlok OneComme plugin', async t => {
     assert.match(disabled.response.error, /無効な金額枠/)
   })
 
+  await t.test('金額枠の1連手動実行は重み付き抽選を1回だけ行いその枠の設定を使用する', async () => {
+    initialize()
+    await save(groupedSettings([
+      { targetAmount: 500 },
+      { enabled: true, groupName: '1連確認枠', targetAmount: 700, fixedOutput: 77, slotHitName: '1連あたり' }
+    ]))
+    let drawCount = 0
+    plugin.drawLottery = group => {
+      drawCount += 1
+      assert.equal(group.groupName, '1連確認枠')
+      return plugin.lotteryForSlot(1, group)
+    }
+    const result = await plugin.request({ method: 'POST', body: { action: 'manual-single', groupIndex: 1 } })
+    assert.equal(result.code, 200)
+    assert.equal(drawCount, 1)
+    assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY] #MANUAL')).length, 1)
+    assert(plugin.logs.some(line => line.includes('[MANUAL]') && line.includes('1連確認枠') && line.includes('1連手動実行') && line.includes('1連あたり')))
+    assert(plugin.logs.some(line => line.includes('[OUTPUT]') && line.endsWith('固定 77')))
+    assert.equal(plugin.logs.filter(line => line.includes('[DRY-RUN] #MANUAL') && line.includes('output=77')).length, 1)
+
+    await save(groupedSettings([{ targetAmount: 500 }, { enabled: false, targetAmount: 700 }]))
+    const disabled = await plugin.request({ method: 'POST', body: { action: 'manual-single', groupIndex: 1 } })
+    assert.equal(disabled.code, 400)
+    assert.match(disabled.response.error, /無効な金額枠/)
+  })
+
   await t.test('有効な金額枠の対象金額重複を拒否する', async () => {
     initialize()
     const duplicate = await plugin.request({
@@ -667,6 +693,19 @@ test('Pavlok OneComme plugin', async t => {
     assert(plugin.logs.some(line => line.includes('[QUEUE]') && line.includes('10連手動実行予約')))
     assert(plugin.logs.some(line => line.includes('[MANUAL]') && line.includes('10連手動実行')))
     assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY]')).length, 10)
+    stop()
+  })
+
+  await t.test('監視中の1連手動実行はFIFO予約として抽選を1回だけ処理する', async () => {
+    initialize()
+    await save(settings())
+    plugin.drawLottery = group => plugin.lotteryForSlot(3, group)
+    await start()
+    const result = await plugin.request({ method: 'POST', body: { action: 'manual-single', groupIndex: 0 } })
+    assert.equal(result.code, 200)
+    await waitUntil(() => plugin.logs.some(line => line.includes('[MANUAL]') && line.includes('1連手動実行')))
+    assert(plugin.logs.some(line => line.includes('[QUEUE]') && line.includes('1連手動実行予約')))
+    assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY]')).length, 1)
     stop()
   })
 
