@@ -85,22 +85,29 @@ function slotMarkup(definition) {
   }).join('')
   return `
     <article class="slot-card ${definition.className}" data-slot="${definition.slot}">
-      <h4><span class="slot-title">${definition.label}</span> <small class="slot-odds">${definition.stimulus}</small></h4>
-      ${enabled}
-      <label>抽選の重み（1～10）
-        ${inputMarkup(definition.weightField, 'number', 'min="1" max="10" step="1"')}
-      </label>
-      <label>枠名
-        ${inputMarkup(definition.nameField, 'text', 'maxlength="40" autocomplete="off"', 'slot-name-input')}
-      </label>
-      <label>WordParty演出ID
-        ${inputMarkup(definition.idField, 'text', 'minlength="8" maxlength="8" autocomplete="off" placeholder="8文字のID"')}
-      </label>
-      <label>演出時間（秒）
-        ${inputMarkup(definition.durationField, 'number', 'min="0" max="86400" step="0.1"')}
-      </label>
-      ${stimuli}
-      <button class="slot-manual-button" type="button" data-slot="${definition.slot}">手動実行</button>
+      <div class="slot-fields">
+        <label>重み
+          ${inputMarkup(definition.weightField, 'number', 'min="1" max="10" step="1" title="抽選の重み（1～10）"')}
+        </label>
+        <label>枠名
+          ${inputMarkup(definition.nameField, 'text', 'maxlength="40" autocomplete="off"', 'slot-name-input')}
+        </label>
+      </div>
+      <button class="slot-manual-button" type="button" data-slot="${definition.slot}" title="${definition.label}（${definition.stimulus}）">手動実行</button>
+      <details class="slot-details">
+        <summary>詳細設定</summary>
+        <div class="slot-details-body">
+          <h4><span class="slot-title">${definition.label}</span> <small class="slot-odds">${definition.stimulus}</small></h4>
+          ${enabled}
+          <label>WordParty演出ID
+            ${inputMarkup(definition.idField, 'text', 'minlength="8" maxlength="8" autocomplete="off" placeholder="8文字のID"')}
+          </label>
+          <label>演出時間（秒）
+            ${inputMarkup(definition.durationField, 'number', 'min="0" max="86400" step="0.1"')}
+          </label>
+          ${stimuli}
+        </div>
+      </details>
     </article>`
 }
 

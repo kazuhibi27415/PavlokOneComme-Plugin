@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const test = require('node:test')
+const vm = require('node:vm')
 
 const plugin = require('../plugin')
 
@@ -181,6 +182,35 @@ test('Pavlok OneComme plugin', async t => {
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
     assert.match(html, /<link\b(?=[^>]*\brel=["']stylesheet["'])[^>]*\bhref=["']style\.css["']/i)
     assert.match(html, /<script\b[^>]*\bsrc=["']app\.js["']/i)
+  })
+
+  await t.test('全44カードは重み・枠名・手動実行を残して詳細設定を閉じた状態で生成する', () => {
+    const groups = { addEventListener() {} }
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8'), {
+      document: { getElementById: id => id === 'amount-groups' ? groups : { addEventListener() {} } },
+      fetch: () => new Promise(() => {}),
+      setInterval() {}
+    })
+    const cards = [...groups.innerHTML.matchAll(/<article class="slot-card [^"]*" data-slot="(\d+)">([\s\S]*?)<\/article>/g)]
+    assert.equal(cards.length, 44)
+    for (const [, slot, markup] of cards) {
+      const details = markup.match(/<details class="slot-details">[\s\S]*?<\/details>/)
+      assert.ok(details)
+      const visible = markup.replace(details[0], '')
+      const fields = [...visible.matchAll(/data-field="(\w+)"/g)].map(match => match[1])
+      assert.equal(fields.length, 2)
+      assert.match(fields[0], /^slot\w+Weight$/)
+      assert.match(fields[1], /^slot\w+Name$/)
+      assert.match(visible, /<button class="slot-manual-button"[^>]*>手動実行<\/button>/)
+      assert.match(details[0], /<summary>詳細設定<\/summary>/)
+      assert.match(details[0], slot === '3' ? /常に抽選で使用/ : /type="checkbox"/)
+      assert.match(details[0], /class="slot-odds"/)
+      assert.match(details[0], /data-field="wordParty\w+Id"/)
+      assert.match(details[0], /data-field="wordParty\w+DurationSeconds"/)
+      const count = ({ 1: 1, 2: 2, 7: 1 })[slot] || 0
+      assert.equal((details[0].match(/class="slot-output"/g) || []).length, count)
+      assert.equal((details[0].match(/data-field="\w+DelaySeconds"/g) || []).length, count)
+    }
   })
 
   await t.test('4金額枠を安全な初期設定として保持する', () => {
