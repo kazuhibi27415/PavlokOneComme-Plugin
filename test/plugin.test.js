@@ -177,6 +177,12 @@ test.after(() => {
 })
 
 test('Pavlok OneComme plugin', async t => {
+  await t.test('設定画面はわんコメで配信できるクエリなしのCSSとJavaScriptを参照する', () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
+    assert.match(html, /<link\b(?=[^>]*\brel=["']stylesheet["'])[^>]*\bhref=["']style\.css["']/i)
+    assert.match(html, /<script\b[^>]*\bsrc=["']app\.js["']/i)
+  })
+
   await t.test('4金額枠を安全な初期設定として保持する', () => {
     const defaults = plugin.defaultState.settings
     assert.equal(defaults.pavlokEnabled, false)
