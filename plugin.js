@@ -10,7 +10,7 @@ try {
   safeStorage = null
 }
 
-const VERSION = '1.7.1'
+const VERSION = '1.8.0'
 const UID = 'com.kaz.pavlok-superchat'
 const PAVLOK_USER_URL = 'https://api.pavlok.com/api/v5/user/'
 const PAVLOK_STIMULUS_URL = 'https://api.pavlok.com/api/v5/stimulus/send'
@@ -23,13 +23,13 @@ const MIN_JPY_SUPER_CHAT_AMOUNT = 100
 const MAX_JPY_SUPER_CHAT_AMOUNT = 50000
 
 const SLOT_DEFINITIONS = Object.freeze([
-  { slot: 1, label: 'あたり', enabledField: 'slotHitEnabled', weightField: 'slotHitWeight', nameField: 'slotHitName', idField: 'wordPartyHitId', durationField: 'wordPartyHitDurationSeconds', stimulusCount: 1, firstDelayField: 'hitDelaySeconds' },
-  { slot: 2, label: '確変', enabledField: 'slotBonusEnabled', weightField: 'slotBonusWeight', nameField: 'slotBonusName', idField: 'wordPartyBonusId', durationField: 'wordPartyBonusDurationSeconds', stimulusCount: 2, firstDelayField: 'bonusFirstDelaySeconds', secondDelayField: 'bonusSecondDelaySeconds' },
+  { slot: 1, label: 'あたり', enabledField: 'slotHitEnabled', weightField: 'slotHitWeight', nameField: 'slotHitName', idField: 'wordPartyHitId', durationField: 'wordPartyHitDurationSeconds', stimulusCount: 1, firstDelayField: 'hitDelaySeconds', outputField: 'hitOutput' },
+  { slot: 2, label: '確変', enabledField: 'slotBonusEnabled', weightField: 'slotBonusWeight', nameField: 'slotBonusName', idField: 'wordPartyBonusId', durationField: 'wordPartyBonusDurationSeconds', stimulusCount: 2, firstDelayField: 'bonusFirstDelaySeconds', secondDelayField: 'bonusSecondDelaySeconds', outputField: 'bonusFirstOutput', secondOutputField: 'bonusSecondOutput' },
   { slot: 3, label: 'はずれ1', enabledField: null, weightField: 'slotMiss1Weight', nameField: 'slotMiss1Name', idField: 'wordPartyMiss1Id', durationField: 'wordPartyMiss1DurationSeconds', stimulusCount: 0 },
   { slot: 4, label: 'はずれ2', enabledField: 'slotMiss2Enabled', weightField: 'slotMiss2Weight', nameField: 'slotMiss2Name', idField: 'wordPartyMiss2Id', durationField: 'wordPartyMiss2DurationSeconds', stimulusCount: 0 },
   { slot: 5, label: 'はずれ3', enabledField: 'slotMiss3Enabled', weightField: 'slotMiss3Weight', nameField: 'slotMiss3Name', idField: 'wordPartyMiss3Id', durationField: 'wordPartyMiss3DurationSeconds', stimulusCount: 0 },
   { slot: 6, label: 'はずれ4', enabledField: 'slotMiss4Enabled', weightField: 'slotMiss4Weight', nameField: 'slotMiss4Name', idField: 'wordPartyMiss4Id', durationField: 'wordPartyMiss4DurationSeconds', stimulusCount: 0 },
-  { slot: 7, label: '追加あたり', enabledField: 'slotHit2Enabled', weightField: 'slotHit2Weight', nameField: 'slotHit2Name', idField: 'wordPartyHit2Id', durationField: 'wordPartyHit2DurationSeconds', stimulusCount: 1, firstDelayField: 'hit2DelaySeconds', additionalHit: true },
+  { slot: 7, label: '追加あたり', enabledField: 'slotHit2Enabled', weightField: 'slotHit2Weight', nameField: 'slotHit2Name', idField: 'wordPartyHit2Id', durationField: 'wordPartyHit2DurationSeconds', stimulusCount: 1, firstDelayField: 'hit2DelaySeconds', outputField: 'hit2Output', additionalHit: true },
   { slot: 8, label: 'はずれ5', enabledField: 'slotMiss5Enabled', weightField: 'slotMiss5Weight', nameField: 'slotMiss5Name', idField: 'wordPartyMiss5Id', durationField: 'wordPartyMiss5DurationSeconds', stimulusCount: 0 },
   { slot: 9, label: 'はずれ6', enabledField: 'slotMiss6Enabled', weightField: 'slotMiss6Weight', nameField: 'slotMiss6Name', idField: 'wordPartyMiss6Id', durationField: 'wordPartyMiss6DurationSeconds', stimulusCount: 0 },
   { slot: 10, label: 'はずれ7', enabledField: 'slotMiss7Enabled', weightField: 'slotMiss7Weight', nameField: 'slotMiss7Name', idField: 'wordPartyMiss7Id', durationField: 'wordPartyMiss7DurationSeconds', stimulusCount: 0 },
@@ -48,6 +48,10 @@ function createDefaultGroup(index) {
     fixedOutput: 50,
     randomMin: 30,
     randomMax: 90,
+    hitOutput: null,
+    hit2Output: null,
+    bonusFirstOutput: null,
+    bonusSecondOutput: null,
     delaySeconds: 1,
     slotHitEnabled: true,
     slotBonusEnabled: true,
@@ -139,11 +143,28 @@ function finiteNumber(value, label, minimum, maximum) {
 }
 
 function outputNumber(value, label) {
-  const number = Number(value)
+  const number = typeof value === 'string' ? Number(value) : value
   if (!Number.isInteger(number) || number < 1 || number > 100) {
     throw new Error(`${label}は1～100の整数で指定してください。`)
   }
   return number
+}
+
+function validateOutputRange(input, label) {
+  const randomMin = outputNumber(input.randomMin, `${label}のランダム下限`)
+  const randomMax = outputNumber(input.randomMax, `${label}のランダム上限`)
+  if (randomMin > randomMax) throw new Error(`${label}のランダム下限は上限以下にしてください。`)
+  return { randomMin, randomMax }
+}
+
+function validateSlotOutput(input, label) {
+  // 未指定なら金額枠の設定を継承し、確変の2撃目だけは1撃目の実出力を使う。
+  if (input == null) return null
+  if (input.outputMode === 'fixed') {
+    return { outputMode: 'fixed', fixedOutput: outputNumber(input.fixedOutput, `${label}の固定出力`) }
+  }
+  if (input.outputMode === 'random') return { outputMode: 'random', ...validateOutputRange(input, label) }
+  throw new Error(`${label}の出力方法が不正です。`)
 }
 
 function weightNumber(value, label) {
@@ -221,9 +242,6 @@ function validateAmountGroup(rawGroup, index, wordPartyEnabled) {
   const tenDrawEnabled = tenDrawAvailable && input.tenDrawEnabled === true
   const outputMode = input.outputMode === 'random' ? 'random' : input.outputMode === 'fixed' ? 'fixed' : null
   if (!outputMode) throw new Error(`${groupLabel}の出力方法が不正です。`)
-  const randomMin = outputNumber(input.randomMin, `${groupLabel}のランダム下限`)
-  const randomMax = outputNumber(input.randomMax, `${groupLabel}のランダム上限`)
-  if (randomMin > randomMax) throw new Error(`${groupLabel}のランダム下限は上限以下にしてください。`)
   const bonusSecondDelaySource = input.bonusSecondDelaySeconds == null
     ? (input.cooldownSeconds == null ? defaults.bonusSecondDelaySeconds : input.cooldownSeconds)
     : input.bonusSecondDelaySeconds
@@ -234,8 +252,7 @@ function validateAmountGroup(rawGroup, index, wordPartyEnabled) {
     tenDrawEnabled,
     outputMode,
     fixedOutput: outputNumber(input.fixedOutput, `${groupLabel}の固定出力`),
-    randomMin,
-    randomMax,
+    ...validateOutputRange(input, groupLabel),
     delaySeconds: finiteNumber(input.delaySeconds, `${groupLabel}の検出後の待機秒数`, 0, 86400),
     hitDelaySeconds: finiteNumber(input.hitDelaySeconds, `${groupLabel}のあたりのWordParty呼び出し後から電撃までの秒数`, 0, 86400),
     hit2DelaySeconds: finiteNumber(input.hit2DelaySeconds, `${groupLabel}の追加あたりのWordParty呼び出し後から電撃までの秒数`, 0, 86400),
@@ -245,6 +262,14 @@ function validateAmountGroup(rawGroup, index, wordPartyEnabled) {
   const activeWordPartyIds = []
   for (const definition of SLOT_DEFINITIONS) {
     const slotEnabled = definition.enabledField == null || input[definition.enabledField] === true
+    if (definition.outputField) {
+      const label = `${groupLabel}の${definition.label}`
+      const firstLabel = definition.secondOutputField ? `${label}の1撃目` : label
+      group[definition.outputField] = validateSlotOutput(input[definition.outputField], firstLabel)
+      if (definition.secondOutputField) {
+        group[definition.secondOutputField] = validateSlotOutput(input[definition.secondOutputField], `${label}の2撃目`)
+      }
+    }
     if (definition.enabledField) group[definition.enabledField] = slotEnabled
     group[definition.weightField] = weightNumber(input[definition.weightField], `${groupLabel}の${definition.label}の重み`)
     group[definition.nameField] = slotName(input[definition.nameField], `${groupLabel}の${definition.label}枠名`, defaults[definition.nameField])
@@ -578,7 +603,10 @@ const plugin = {
     return this.waitWhileRunning(remaining, generation, allowManual)
   },
 
-  async runLotteryStimuli(job, count, output, generation, firstDelaySeconds, secondDelaySeconds, allowManual = false) {
+  async runLotteryStimuli(job, definition, group, generation, firstDelaySeconds, secondDelaySeconds, allowManual = false) {
+    const count = definition.stimulusCount
+    const firstOutput = group[definition.outputField] ?? group
+    let output
     const stats = { planned: count, sent: 0, dryRun: 0, failed: false, cancelled: false }
     for (let index = 1; index <= count; index += 1) {
       const delaySeconds = index === 1 ? firstDelaySeconds : secondDelaySeconds
@@ -595,6 +623,10 @@ const plugin = {
         return stats
       }
       const sequence = count > 1 ? ` ${index}/${count}` : ''
+      const settings = index === 1 ? firstOutput : group[definition.secondOutputField]
+      if (settings) output = this.selectOutput(settings)
+      const mode = !settings ? '1撃目と同じ' : settings.outputMode === 'fixed' ? '固定' : 'ランダム'
+      this.record('INFO', `[OUTPUT] #${job.number}${this.jobSequenceLabel(job)}${sequence} ${mode} ${output}`)
       if (!this.settings.pavlokEnabled) {
         this.record('INFO', `[DRY-RUN] #${job.number}${this.jobSequenceLabel(job)} 電撃${sequence} output=${output}（Pavlokには送信していません）`)
         stats.dryRun += 1
@@ -621,8 +653,6 @@ const plugin = {
       await Promise.all([wordPartyPromise, wordPartyDurationPromise])
       return { planned: 0, sent: 0, dryRun: 0, failed: false, cancelled: false }
     }
-    const output = this.selectOutput(group)
-    this.record('INFO', `[OUTPUT] #${job.number}${this.jobSequenceLabel(job)} ${group.outputMode === 'fixed' ? '固定' : 'ランダム'} ${output}`)
     const definition = SLOT_DEFINITIONS.find(item => item.slot === lottery.slot)
     const firstDelaySeconds = this.settings.wordPartyEnabled
       ? (Number.isFinite(lottery.firstDelaySeconds) ? lottery.firstDelaySeconds : definition && definition.firstDelayField ? group[definition.firstDelayField] : 0)
@@ -633,7 +663,7 @@ const plugin = {
     const results = await Promise.all([
       wordPartyPromise,
       wordPartyDurationPromise,
-      this.runLotteryStimuli(job, lottery.stimulusCount, output, generation, firstDelaySeconds, secondDelaySeconds, allowManual)
+      this.runLotteryStimuli(job, definition, group, generation, firstDelaySeconds, secondDelaySeconds, allowManual)
     ])
     return results[2]
   },

@@ -3,19 +3,20 @@
 const UID = 'com.kaz.pavlok-superchat'
 const API = `/api/plugins/${UID}`
 const SLOT_DEFINITIONS = [
-  { slot: 1, label: 'あたり', className: 'hit', enabledField: 'slotHitEnabled', weightField: 'slotHitWeight', nameField: 'slotHitName', idField: 'wordPartyHitId', durationField: 'wordPartyHitDurationSeconds', stimulus: '電撃1回', delays: [{ field: 'hitDelaySeconds', label: 'WordParty呼び出し後から電撃まで（秒）' }] },
-  { slot: 2, label: '確変', className: 'bonus', enabledField: 'slotBonusEnabled', weightField: 'slotBonusWeight', nameField: 'slotBonusName', idField: 'wordPartyBonusId', durationField: 'wordPartyBonusDurationSeconds', stimulus: '電撃2回', delays: [{ field: 'bonusFirstDelaySeconds', label: 'WordParty呼び出し後から1撃目まで（秒）' }, { field: 'bonusSecondDelaySeconds', label: '1撃目から2撃目まで（秒）' }] },
+  { slot: 1, label: 'あたり', className: 'hit', enabledField: 'slotHitEnabled', weightField: 'slotHitWeight', nameField: 'slotHitName', idField: 'wordPartyHitId', durationField: 'wordPartyHitDurationSeconds', stimulus: '電撃1回', delays: [{ field: 'hitDelaySeconds', outputField: 'hitOutput', label: 'WordParty呼び出し後から電撃まで（秒）' }] },
+  { slot: 2, label: '確変', className: 'bonus', enabledField: 'slotBonusEnabled', weightField: 'slotBonusWeight', nameField: 'slotBonusName', idField: 'wordPartyBonusId', durationField: 'wordPartyBonusDurationSeconds', stimulus: '電撃2回', delays: [{ field: 'bonusFirstDelaySeconds', outputField: 'bonusFirstOutput', label: 'WordParty呼び出し後から1撃目まで（秒）' }, { field: 'bonusSecondDelaySeconds', outputField: 'bonusSecondOutput', label: '1撃目から2撃目まで（秒）' }] },
   { slot: 3, label: 'はずれ1', className: '', enabledField: null, weightField: 'slotMiss1Weight', nameField: 'slotMiss1Name', idField: 'wordPartyMiss1Id', durationField: 'wordPartyMiss1DurationSeconds', stimulus: '電撃なし', delays: [] },
   { slot: 4, label: 'はずれ2', className: '', enabledField: 'slotMiss2Enabled', weightField: 'slotMiss2Weight', nameField: 'slotMiss2Name', idField: 'wordPartyMiss2Id', durationField: 'wordPartyMiss2DurationSeconds', stimulus: '電撃なし', delays: [] },
   { slot: 5, label: 'はずれ3', className: '', enabledField: 'slotMiss3Enabled', weightField: 'slotMiss3Weight', nameField: 'slotMiss3Name', idField: 'wordPartyMiss3Id', durationField: 'wordPartyMiss3DurationSeconds', stimulus: '電撃なし', delays: [] },
   { slot: 6, label: 'はずれ4', className: '', enabledField: 'slotMiss4Enabled', weightField: 'slotMiss4Weight', nameField: 'slotMiss4Name', idField: 'wordPartyMiss4Id', durationField: 'wordPartyMiss4DurationSeconds', stimulus: '電撃なし', delays: [] },
-  { slot: 7, label: '追加あたり', className: 'hit', enabledField: 'slotHit2Enabled', weightField: 'slotHit2Weight', nameField: 'slotHit2Name', idField: 'wordPartyHit2Id', durationField: 'wordPartyHit2DurationSeconds', stimulus: '電撃1回', delays: [{ field: 'hit2DelaySeconds', label: 'WordParty呼び出し後から電撃まで（秒）' }] },
+  { slot: 7, label: '追加あたり', className: 'hit', enabledField: 'slotHit2Enabled', weightField: 'slotHit2Weight', nameField: 'slotHit2Name', idField: 'wordPartyHit2Id', durationField: 'wordPartyHit2DurationSeconds', stimulus: '電撃1回', delays: [{ field: 'hit2DelaySeconds', outputField: 'hit2Output', label: 'WordParty呼び出し後から電撃まで（秒）' }] },
   { slot: 8, label: 'はずれ5', className: '', enabledField: 'slotMiss5Enabled', weightField: 'slotMiss5Weight', nameField: 'slotMiss5Name', idField: 'wordPartyMiss5Id', durationField: 'wordPartyMiss5DurationSeconds', stimulus: '電撃なし', delays: [] },
   { slot: 9, label: 'はずれ6', className: '', enabledField: 'slotMiss6Enabled', weightField: 'slotMiss6Weight', nameField: 'slotMiss6Name', idField: 'wordPartyMiss6Id', durationField: 'wordPartyMiss6DurationSeconds', stimulus: '電撃なし', delays: [] },
   { slot: 10, label: 'はずれ7', className: '', enabledField: 'slotMiss7Enabled', weightField: 'slotMiss7Weight', nameField: 'slotMiss7Name', idField: 'wordPartyMiss7Id', durationField: 'wordPartyMiss7DurationSeconds', stimulus: '電撃なし', delays: [] },
   { slot: 11, label: 'はずれ8', className: '', enabledField: 'slotMiss8Enabled', weightField: 'slotMiss8Weight', nameField: 'slotMiss8Name', idField: 'wordPartyMiss8Id', durationField: 'wordPartyMiss8DurationSeconds', stimulus: '電撃なし', delays: [] }
 ]
 let loaded = false
+let needsReload = false
 let monitoring = false
 let starting = false
 let manualRunning = false
@@ -48,14 +49,40 @@ function inputMarkup(name, type, attributes = '', extraClass = '') {
   return `<input class="setting-input${extraClass ? ` ${extraClass}` : ''}" data-field="${name}" type="${type}" ${attributes}>`
 }
 
+function slotOutputMarkup(name, label, inheritLabel) {
+  const limits = 'min="1" max="100" step="1"'
+  return `
+    <div class="slot-output" data-output="${name}">
+      <label>${label}
+        <select class="setting-input" data-field="mode">
+          <option value="inherit">${inheritLabel}</option>
+          <option value="fixed">固定</option>
+          <option value="random">ランダム</option>
+        </select>
+      </label>
+      <div data-mode="fixed" hidden>
+        <label>強度（1～100％）${inputMarkup('strength', 'number', limits)}</label>
+      </div>
+      <div data-mode="random" hidden>
+        <label>下限（％）${inputMarkup('min', 'number', limits)}</label>
+        <label>上限（％）${inputMarkup('max', 'number', limits)}</label>
+      </div>
+    </div>`
+}
+
 function slotMarkup(definition) {
   const enabled = definition.enabledField
     ? `<label class="check">${inputMarkup(definition.enabledField, 'checkbox')} この枠を抽選に使用</label>`
     : '<span class="always-on">常に抽選で使用</span>'
-  const delays = definition.delays.map(item => `
-    <label>${item.label}
-      ${inputMarkup(item.field, 'number', 'min="0" max="86400" step="0.1"')}
-    </label>`).join('')
+  const stimuli = definition.delays.map((item, index) => {
+    const label = definition.delays.length > 1 ? `${index + 1}撃目の電撃強度` : '電撃強度'
+    const inheritLabel = index === 0 ? '金額枠と同じ' : '1撃目と同じ'
+    return `
+      ${slotOutputMarkup(item.outputField, label, inheritLabel)}
+      <label>${item.label}
+        ${inputMarkup(item.field, 'number', 'min="0" max="86400" step="0.1"')}
+      </label>`
+  }).join('')
   return `
     <article class="slot-card ${definition.className}" data-slot="${definition.slot}">
       <h4><span class="slot-title">${definition.label}</span> <small class="slot-odds">${definition.stimulus}</small></h4>
@@ -72,7 +99,7 @@ function slotMarkup(definition) {
       <label>演出時間（秒）
         ${inputMarkup(definition.durationField, 'number', 'min="0" max="86400" step="0.1"')}
       </label>
-      ${delays}
+      ${stimuli}
       <button class="slot-manual-button" type="button" data-slot="${definition.slot}">手動実行</button>
     </article>`
 }
@@ -105,19 +132,19 @@ function groupMarkup(index) {
           <label>検出後の待機秒数
             ${inputMarkup('delaySeconds', 'number', 'min="0" max="86400" step="0.1"')}
           </label>
-          <label>出力方法
+          <label>金額枠の共通強度
             <select class="setting-input" data-field="outputMode">
               <option value="fixed">固定</option>
               <option value="random">ランダム</option>
             </select>
           </label>
-          <label>固定出力（1～100）
+          <label>固定出力（1～100％）
             ${inputMarkup('fixedOutput', 'number', 'min="1" max="100" step="1"')}
           </label>
-          <label>ランダム下限（1～100）
+          <label>ランダム下限（1～100％）
             ${inputMarkup('randomMin', 'number', 'min="1" max="100" step="1"')}
           </label>
-          <label>ランダム上限（1～100）
+          <label>ランダム上限（1～100％）
             ${inputMarkup('randomMax', 'number', 'min="1" max="100" step="1"')}
           </label>
         </div>
@@ -154,7 +181,7 @@ function updateGroupDisplay(groupElement) {
     : null
   const tenDrawAvailable = tenDrawAmount != null && tenDrawAmount >= MIN_JPY_SUPER_CHAT_AMOUNT && tenDrawAmount <= MAX_JPY_SUPER_CHAT_AMOUNT
   const tenDrawCheckbox = field(groupElement, 'tenDrawEnabled')
-  tenDrawCheckbox.disabled = monitoring || starting || !tenDrawAvailable
+  tenDrawCheckbox.disabled = monitoring || starting || needsReload || !tenDrawAvailable
   if (!tenDrawAvailable) tenDrawCheckbox.checked = false
   groupElement.querySelector('.ten-draw-amount').textContent = tenDrawAvailable
     ? `10連対象: ${tenDrawAmount}円`
@@ -164,6 +191,20 @@ function updateGroupDisplay(groupElement) {
   groupElement.querySelector('.amount-group-meta').textContent = enabled ? `${drawLabel}・使用中` : `${drawLabel}・未使用`
   groupElement.querySelector('.amount-group-body').hidden = !enabled
   groupElement.classList.toggle('inactive', !enabled)
+
+  const sharedStrength = field(groupElement, 'outputMode').value === 'fixed'
+    ? field(groupElement, 'fixedOutput').value
+    : `${field(groupElement, 'randomMin').value}～${field(groupElement, 'randomMax').value}`
+  for (const editor of groupElement.querySelectorAll('.slot-output')) {
+    const mode = field(editor, 'mode')
+    if (editor.dataset.output !== 'bonusSecondOutput') {
+      const label = `金額枠と同じ（${sharedStrength}％）`
+      if (mode.options[0].textContent !== label) mode.options[0].textContent = label
+    }
+    for (const inputs of editor.querySelectorAll('[data-mode]')) {
+      inputs.hidden = inputs.dataset.mode !== mode.value
+    }
+  }
 
   const activeDefinitions = SLOT_DEFINITIONS.filter(definition => definition.enabledField == null || field(groupElement, definition.enabledField).checked)
   const totalWeight = activeDefinitions.reduce((total, definition) => {
@@ -195,6 +236,13 @@ function renderSettings(state) {
     for (const name of ['groupName', 'targetAmount', 'delaySeconds', 'outputMode', 'fixedOutput', 'randomMin', 'randomMax']) {
       field(groupElement, name).value = group[name]
     }
+    for (const editor of groupElement.querySelectorAll('.slot-output')) {
+      const output = group[editor.dataset.output] ?? {}
+      field(editor, 'mode').value = output.outputMode ?? 'inherit'
+      field(editor, 'strength').value = output.fixedOutput ?? 50
+      field(editor, 'min').value = output.randomMin ?? 50
+      field(editor, 'max').value = output.randomMax ?? 50
+    }
     for (const definition of SLOT_DEFINITIONS) {
       if (definition.enabledField) field(groupElement, definition.enabledField).checked = group[definition.enabledField]
       field(groupElement, definition.weightField).value = group[definition.weightField]
@@ -217,19 +265,21 @@ function renderRuntime(state) {
   monitoring = state.monitoring
   starting = state.starting === true
   manualRunning = state.manualRunning === true
+  needsReload = !Object.hasOwn(state.settings.amountGroups[0], 'bonusSecondOutput')
+  byId('reload-notice').hidden = !needsReload
+  const settingsLocked = monitoring || starting || needsReload
+  const manualLocked = starting || manualRunning || needsReload
   const badge = byId('monitor-badge')
   badge.textContent = starting ? '開始中' : monitoring ? '監視中' : '停止中'
   badge.className = `badge ${starting ? 'starting' : monitoring ? 'running' : 'stopped'}`
   byId('queue-state').textContent = `予約 ${state.queueLength}件`
-  byId('start-button').disabled = monitoring || starting
+  byId('start-button').disabled = settingsLocked
   byId('stop-button').disabled = !monitoring || starting
-  byId('save-button').disabled = monitoring || starting
-  byId('manual-button').disabled = monitoring || starting || manualRunning
-  byId('manual-output').disabled = monitoring || starting || manualRunning
-  document.querySelectorAll('.slot-manual-button').forEach(button => { button.disabled = starting || manualRunning })
-  document.querySelectorAll('.single-manual-button').forEach(button => { button.disabled = starting || manualRunning })
-  document.querySelectorAll('.multi-manual-button').forEach(button => { button.disabled = starting || manualRunning })
-  document.querySelectorAll('.setting-input').forEach(control => { control.disabled = monitoring || starting })
+  byId('save-button').disabled = settingsLocked
+  byId('manual-button').disabled = monitoring || manualLocked
+  byId('manual-output').disabled = monitoring || manualLocked
+  document.querySelectorAll('.slot-manual-button, .single-manual-button, .multi-manual-button').forEach(button => { button.disabled = manualLocked })
+  document.querySelectorAll('.setting-input').forEach(control => { control.disabled = settingsLocked })
   document.querySelectorAll('.amount-group').forEach(updateGroupDisplay)
   const logs = byId('logs')
   const atBottom = logs.scrollTop + logs.clientHeight >= logs.scrollHeight - 12
@@ -249,6 +299,17 @@ function collectGroup(groupElement) {
     fixedOutput: Number(field(groupElement, 'fixedOutput').value),
     randomMin: Number(field(groupElement, 'randomMin').value),
     randomMax: Number(field(groupElement, 'randomMax').value)
+  }
+  for (const editor of groupElement.querySelectorAll('.slot-output')) {
+    const outputMode = field(editor, 'mode').value
+    const name = editor.dataset.output
+    if (outputMode === 'fixed') {
+      group[name] = { outputMode, fixedOutput: Number(field(editor, 'strength').value) }
+    } else if (outputMode === 'random') {
+      group[name] = { outputMode, randomMin: Number(field(editor, 'min').value), randomMax: Number(field(editor, 'max').value) }
+    } else {
+      group[name] = null
+    }
   }
   for (const definition of SLOT_DEFINITIONS) {
     if (definition.enabledField) group[definition.enabledField] = field(groupElement, definition.enabledField).checked
@@ -375,11 +436,12 @@ async function runMultiManual(groupIndex) {
 async function refresh() {
   try {
     const state = await api('GET')
-    if (!loaded) {
+    const wasOutdated = needsReload
+    renderRuntime(state)
+    if (!loaded || (wasOutdated && !needsReload)) {
       renderSettings(state)
       loaded = true
     }
-    renderRuntime(state)
   } catch (error) {
     showMessage(`プラグインへ接続できません: ${error.message}`, 'error')
   }

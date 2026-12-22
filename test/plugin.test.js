@@ -92,6 +92,10 @@ function groupedSettings(groupOverrides, rootOverrides = {}) {
   return result
 }
 
+function dryRunOutputs() {
+  return plugin.logs.filter(line => line.includes('[DRY-RUN]')).map(line => Number(line.match(/output=(\d+)/)[1]))
+}
+
 function baseWordPartyIds(prefix) {
   return {
     wordPartyHitId: `${prefix}HIT0001`,
@@ -195,6 +199,8 @@ test('Pavlok OneComme plugin', async t => {
       assert.equal(group.slotMiss7Enabled, false)
       assert.equal(group.slotMiss8Enabled, false)
       assert.equal(group.fixedOutput, 50)
+      assert.equal(group.outputMode, 'fixed')
+      for (const key of ['hitOutput', 'hit2Output', 'bonusFirstOutput', 'bonusSecondOutput']) assert.equal(group[key], null)
       assert.equal(group.slotHitWeight, 1)
       assert.equal(group.slotMiss8Weight, 1)
       for (const key of Object.keys(group).filter(key => key.startsWith('wordParty') && key.endsWith('Id'))) {
@@ -449,6 +455,113 @@ test('Pavlok OneComme plugin', async t => {
     assert.match(disabled.response.error, /無効な金額枠/)
   })
 
+  await t.test('初期強度はあたり・追加あたり・確変の両撃とも50％で、はずれには電撃がない', async () => {
+    initialize()
+    const defaults = structuredClone(plugin.defaultState.settings)
+    defaults.amountGroups[0].bonusSecondDelaySeconds = 0
+    await save(defaults)
+    for (const slot of [1, 7, 2, 3]) await plugin.runSlotManual(0, slot)
+    assert.deepEqual(dryRunOutputs(), [50, 50, 50, 50])
+  })
+
+  await t.test('旧設定は金額枠のランダム出力を引き継ぎ、確変では同じ値を再利用する', async () => {
+    const legacy = settings({ outputMode: 'random', randomMin: 12, randomMax: 22 })
+    for (const group of legacy.amountGroups) {
+      for (const key of ['hitOutput', 'hit2Output', 'bonusFirstOutput', 'bonusSecondOutput']) delete group[key]
+    }
+    initialize([], legacy)
+    const originalRandom = Math.random
+    const values = [0, 0.999, 0.5]
+    try {
+      Math.random = () => values.shift()
+      for (const slot of [1, 7, 2]) await plugin.runSlotManual(0, slot)
+      assert.deepEqual(dryRunOutputs(), [12, 22, 17, 17])
+      assert.equal(values.length, 0)
+    } finally {
+      Math.random = originalRandom
+    }
+  })
+
+  await t.test('カード別の強度を金額枠ごとに保存し、再起動後の手動実行に適用する', async () => {
+    initialize()
+    await save(groupedSettings([
+      { hitOutput: { outputMode: 'fixed', fixedOutput: 1 } },
+      {
+        enabled: true, targetAmount: 800, bonusSecondDelaySeconds: 0,
+        hitOutput: { outputMode: 'fixed', fixedOutput: 32 },
+        hit2Output: { outputMode: 'random', randomMin: 45, randomMax: 45 },
+        bonusFirstOutput: { outputMode: 'fixed', fixedOutput: 60 },
+        bonusSecondOutput: { outputMode: 'fixed', fixedOutput: 100 }
+      }
+    ]))
+    initialize([], plugin.store.get('settings'))
+    await plugin.runSlotManual(0, 1)
+    for (const slot of [1, 7, 2]) await plugin.runSlotManual(1, slot)
+    plugin.drawLottery = group => plugin.lotteryForSlot(2, group)
+    await plugin.runSingleManual(1)
+    await plugin.runManualStimulus(25)
+    assert.deepEqual(dryRunOutputs(), [1, 32, 45, 60, 100, 60, 100, 25])
+  })
+
+  await t.test('確変の2撃目は1撃目のランダム値を継承するか、別範囲で抽選できる', async () => {
+    initialize()
+    const bonusFirstOutput = { outputMode: 'random', randomMin: 1, randomMax: 10 }
+    const bonusSecondOutput = { outputMode: 'random', randomMin: 41, randomMax: 50 }
+    const originalRandom = Math.random
+    const values = [0, 0.999, 0.5, 0.2]
+    try {
+      Math.random = () => values.shift()
+      await save(settings({ bonusFirstOutput }))
+      await plugin.runSlotManual(0, 2)
+      assert.equal(values.length, 3)
+      await save(settings({ bonusFirstOutput, bonusSecondOutput }))
+      await plugin.runSlotManual(0, 2)
+      await save(settings({ bonusFirstOutput, bonusSecondOutput: null }))
+      await plugin.runSlotManual(0, 2)
+      assert.deepEqual(dryRunOutputs(), [1, 1, 10, 46, 3, 3])
+    } finally {
+      Math.random = originalRandom
+    }
+  })
+
+  await t.test('1連と10連の混在時も抽選結果に対応する強度を順に使う', async () => {
+    initialize()
+    await save(settings({
+      tenDrawEnabled: true, slotHit2Enabled: true,
+      hitOutput: { outputMode: 'fixed', fixedOutput: 11 },
+      hit2Output: { outputMode: 'fixed', fixedOutput: 22 },
+      bonusFirstOutput: { outputMode: 'fixed', fixedOutput: 33 },
+      bonusSecondOutput: { outputMode: 'fixed', fixedOutput: 44 }
+    }))
+    const slots = [2, 1, 7, 2, 3, 2, 7, 3, 1, 2, 1]
+    plugin.drawLottery = group => plugin.lotteryForSlot(slots.shift(), group)
+    await start()
+    plugin.subscribe('comments', [comment('strength-single'), comment('strength-multi', { price: 5000 })])
+    await waitUntil(() => plugin.logs.some(line => line.includes('10連完了')))
+    assert.deepEqual(dryRunOutputs(), [33, 44, 11, 22, 33, 44, 33, 44, 22, 11, 33, 44, 11])
+    stop()
+  })
+
+  await t.test('各電撃の不正な強度・範囲・出力方法は保存せず、金額枠と対象をエラーに含める', async () => {
+    initialize()
+    const previous = plugin.store.get('settings')
+    for (const [key, label] of Object.entries({ hitOutput: 'あたり', hit2Output: '追加あたり', bonusFirstOutput: '確変の1撃目', bonusSecondOutput: '確変の2撃目' })) {
+      for (const invalid of [
+        ...[0, 101, 1.5, 'abc', true, [1], Number.MAX_VALUE, Number.MIN_VALUE].map(fixedOutput => ({ outputMode: 'fixed', fixedOutput })),
+        { outputMode: 'random', randomMin: 10, randomMax: 9 },
+        { outputMode: 'random', randomMin: 0, randomMax: 100 },
+        { outputMode: 'random', randomMin: 1, randomMax: 101 },
+        { outputMode: 'random', randomMin: 20 },
+        { outputMode: 'unknown' }
+      ]) {
+        const result = await plugin.request({ method: 'PUT', body: { settings: settings({ [key]: invalid }) } })
+        assert.equal(result.code, 400)
+        assert(result.response.error.includes(`金額枠1の${label}`))
+        assert.equal(plugin.store.get('settings'), previous)
+      }
+    }
+  })
+
   await t.test('有効な金額枠の対象金額重複を拒否する', async () => {
     initialize()
     const duplicate = await plugin.request({
@@ -554,7 +667,11 @@ test('Pavlok OneComme plugin', async t => {
       stimulusNumber += 1
       return { status: stimulusNumber === 1 ? 500 : 200, json: async () => ({}) }
     }
-    const enabled = settings({ pavlokEnabled: true, targetAmount: 500, tenDrawEnabled: true })
+    const enabled = settings({
+      pavlokEnabled: true, targetAmount: 500, tenDrawEnabled: true,
+      bonusFirstOutput: { outputMode: 'fixed', fixedOutput: 15 },
+      bonusSecondOutput: { outputMode: 'fixed', fixedOutput: 35 }
+    })
     plugin.store.set('settings', enabled)
     plugin.settings = enabled
     let drawNumber = 0
@@ -564,6 +681,7 @@ test('Pavlok OneComme plugin', async t => {
     await waitUntil(() => plugin.logs.some(line => line.includes('[MULTI]') && line.includes('10連完了')))
     const stimulusCalls = calls.filter(call => call.url.includes('/stimulus/send'))
     assert.equal(stimulusCalls.length, 10)
+    assert.deepEqual(stimulusCalls.map(call => JSON.parse(call.options.body).stimulus.stimulusValue), [15, ...Array(9).fill(20)])
     assert.equal(plugin.logs.filter(line => line.includes('[LOTTERY]')).length, 10)
     assert(plugin.logs.some(line => line.includes('送信成功9回') && line.includes('失敗位置=1')))
     stop()
@@ -1304,25 +1422,32 @@ test('Pavlok OneComme plugin', async t => {
     }
   })
 
-  await t.test('確変はPavlokへ電撃を2回送信する', async () => {
+  await t.test('確変はPavlokへ1撃目と2撃目に指定した出力で電撃を2回送信する', async () => {
     initialize()
-    let stimulusCount = 0
+    const stimuli = []
     plugin.loadInitialToken = () => 'initial-token'
-    global.fetch = async url => {
+    global.fetch = async (url, options) => {
       if (url.includes('/api/v5/user/')) {
         return { status: 200, json: async () => ({ user: { token: 'runtime-token' } }) }
       }
-      stimulusCount += 1
+      stimuli.push(JSON.parse(options.body).stimulus)
       return { status: 200, json: async () => ({}) }
     }
-    const enabled = settings({ pavlokEnabled: true })
+    const enabled = settings({
+      pavlokEnabled: true,
+      bonusFirstOutput: { outputMode: 'fixed', fixedOutput: 12 },
+      bonusSecondOutput: { outputMode: 'fixed', fixedOutput: 34 }
+    })
     plugin.store.set('settings', enabled)
     plugin.settings = enabled
     plugin.drawLottery = () => ({ slot: 2, name: '確変', stimulusCount: 2 })
     await start()
     plugin.subscribe('comments', [comment('bonus-live')])
-    await waitUntil(() => stimulusCount === 2)
-    assert.equal(stimulusCount, 2)
+    await waitUntil(() => stimuli.length === 2)
+    assert.deepEqual(stimuli, [
+      { stimulusType: 'zap', stimulusValue: 12 },
+      { stimulusType: 'zap', stimulusValue: 34 }
+    ])
     stop()
   })
 

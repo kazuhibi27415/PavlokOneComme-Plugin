@@ -4,17 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Pavlok Super Chat Controller</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=1.8.0">
 </head>
 <body>
   <main class="container">
     <header>
       <div>
-        <h1>Pavlok Super Chat Controller <small>v1.7.1</small></h1>
+        <h1>Pavlok Super Chat Controller <small>v1.8.0</small></h1>
         <p>最大4つの通常金額と、使用時はその10倍金額の10連抽選に対応します。</p>
       </div>
       <span id="monitor-badge" class="badge stopped">停止中</span>
     </header>
+    <p id="reload-notice" class="danger" role="alert" hidden>旧版のプラグインが動作中です。個別の強度設定を使うには、わんコメでプラグインを再読み込みして設定画面を開き直してください。</p>
 
     <section class="panel">
       <h2>共通設定</h2>
@@ -41,12 +42,13 @@
       <p class="hint">金額枠1は常に有効です。追加の金額枠2～4は個別に有効化でき、無効時は設定内容を折りたたみます。通常金額は常に1連、10倍スイッチONでは10倍金額を10連として追加します。</p>
       <p class="hint">10倍額がJPY Super Chatの範囲（100～50,000円）に存在しない場合、10倍スイッチは自動でOFFになり操作できません。すべての通常金額・10連金額は重複できません。</p>
       <p class="hint">はずれ1は常に抽選対象です。それ以外の枠は個別にON/OFFでき、使用中の各枠へ1～10の重みを設定します。</p>
+      <p class="hint">電撃強度の初期値は50％です。あたり・追加あたり・確変はカードごとに強度を変更できます。確変の2撃目は「1撃目と同じ」を選ぶと、ランダムでも1撃目の強度を引き継ぎます。</p>
       <div id="amount-groups" class="amount-groups" aria-label="金額枠ごとの設定"></div>
       <p class="hint">演出時間はWordParty呼び出し開始から数え、その時間と同じ抽選の電撃処理が終わるまで次の予約を開始しません。</p>
       <p class="hint">各枠の「手動実行」は、選択した金額枠のWordParty演出・待機時間・電撃回数・出力設定を一式で実行します。監視中はFIFO末尾へ予約します。</p>
       <p class="hint">「1連手動実行」は選択した金額枠の重み付き抽選を1回行い、通常の1連と同じ処理を確認します。</p>
       <p class="hint">「10連手動実行」は同じ金額枠の抽選を10回続けて確認します。10連中は演出と電撃を順番に完了させ、別の予約を割り込ませません。</p>
-      <p class="warning">実機送信ONで電撃ありの枠を手動実行すると、その金額枠の出力設定でPavlokへ実際に電撃を送信します。</p>
+      <p class="warning">実機送信ONで電撃ありの枠を手動実行すると、カードに表示された強度設定でPavlokへ実際に電撃を送信します。</p>
     </section>
 
     <section class="panel">
@@ -78,6 +80,6 @@
       このプラグインは「わんコメ」を使用します。<a href="https://onecomme.com" target="_blank" rel="noopener">https://onecomme.com</a>
     </footer>
   </main>
-  <script src="app.js"></script>
+  <script src="app.js?v=1.8.0"></script>
 </body>
 </html>

@@ -46,6 +46,9 @@ input:disabled, select:disabled { opacity: .65; }
 .slot-card.inactive { border-style: dashed; opacity: .7; }
 .slot-card.inactive::before { content: '抽選では未使用'; color: #5f6b7a; font-size: .82rem; font-weight: 700; }
 .slot-card .slot-manual-button { margin-top: auto; }
+.slot-output { padding-top: 10px; border-top: 1px solid #18243b26; }
+.slot-output [data-mode]:not([hidden]) { display: flex; gap: 10px; margin-top: 8px; }
+.slot-output [data-mode] label { flex: 1; min-width: 0; }
 .actions { display: flex; gap: 9px; align-items: center; margin-top: 15px; }
 .manual-row { display: flex; gap: 12px; align-items: flex-end; }
 .manual-row label { width: min(240px, 100%); }
